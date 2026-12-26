@@ -5,7 +5,8 @@ if (!process.env.DATABASE_URL) {
   throw new Error("DATABASE_URL is not set");
 }
 
-const poolMax = Number(process.env.PG_POOL_MAX) || 30;
+const isNeonHost = process.env.DATABASE_URL.includes("neon.tech");
+const poolMax = Number(process.env.PG_POOL_MAX) || (isNeonHost ? 15 : 30);
 const idleTimeoutMillis = Number(process.env.PG_IDLE_TIMEOUT_MS) || 30000;
 const connectionTimeoutMillis = Number(process.env.PG_CONN_TIMEOUT_MS) || 5000;
 const isNeonPooler = process.env.DATABASE_URL.includes("-pooler.");

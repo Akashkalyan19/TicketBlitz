@@ -111,7 +111,7 @@ const PROMOS = [
   { code: "SAVE25", discount_type: "fixed", discount_value: 2500, min_subtotal_cents: 10000, max_uses: 200 },
 ];
 
-async function seed() {
+async function seed({ closePool = true } = {}) {
   const client = await pool.connect();
 
   try {
@@ -290,11 +290,20 @@ async function seed() {
   } catch (err) {
     await client.query("ROLLBACK");
     console.error("❌ Seed failed:", err);
-    process.exit(1);
+    if (closePool) {
+      process.exit(1);
+    }
+    throw err;
   } finally {
     client.release();
-    await pool.end();
+    if (closePool) {
+      await pool.end();
+    }
   }
 }
 
-seed();
+if (require.main === module) {
+  seed({ closePool: true });
+}
+
+module.exports = { seed };
