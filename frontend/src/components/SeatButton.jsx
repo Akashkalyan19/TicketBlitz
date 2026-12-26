@@ -1,56 +1,87 @@
-export default function SeatButton({ seat, isUserHold, onClick, disabled }) {
-  const getStatusStyles = () => {
-    switch (seat.status) {
-      case 'available':
-        return 'bg-emerald-500/20 border-emerald-500 hover:bg-emerald-500/40 cursor-pointer';
-      case 'held':
-        return isUserHold 
-          ? 'bg-amber-500/30 border-amber-500 seat-held cursor-pointer' 
-          : 'bg-amber-500/20 border-amber-500 cursor-not-allowed opacity-60';
-      case 'booked':
-        return 'bg-red-500/20 border-red-500 cursor-not-allowed opacity-60';
-      default:
-        return 'bg-slate-500/20 border-slate-500';
-    }
-  };
+import { Lock, Clock } from "lucide-react";
 
-  const getStatusIcon = () => {
-    switch (seat.status) {
-      case 'available':
-        return null;
-      case 'held':
-        return (
-          <svg className="w-3 h-3 text-amber-400" fill="currentColor" viewBox="0 0 20 20">
-            <path fillRule="evenodd" d="M10 18a8 8 0 100-16 8 8 0 000 16zm1-12a1 1 0 10-2 0v4a1 1 0 00.293.707l2.828 2.829a1 1 0 101.415-1.415L11 9.586V6z" clipRule="evenodd" />
-          </svg>
-        );
-      case 'booked':
-        return (
-          <svg className="w-3 h-3 text-red-400" fill="currentColor" viewBox="0 0 20 20">
-            <path fillRule="evenodd" d="M4.293 4.293a1 1 0 011.414 0L10 8.586l4.293-4.293a1 1 0 111.414 1.414L11.414 10l4.293 4.293a1 1 0 01-1.414 1.414L10 11.414l-4.293 4.293a1 1 0 01-1.414-1.414L8.586 10 4.293 5.707a1 1 0 010-1.414z" clipRule="evenodd" />
-          </svg>
-        );
-      default:
-        return null;
-    }
-  };
+const TIER_ACCENT = {
+  VIP: "#2563EB",
+  Premium: "#E63B20",
+  Standard: "#71717A",
+};
 
-  const canClick = seat.status === 'available' || isUserHold;
+export default function SeatButton({
+  seat,
+  isSelected,
+  isUserHold,
+  isDimmed,
+  isFlashing,
+  onClick,
+  onHover,
+}) {
+  const isAvailable = seat.status === "available";
+  const canInteract = isAvailable || isUserHold;
+
+  const getStyle = () => {
+    if (isSelected) {
+      return {
+        backgroundColor: "var(--accent)",
+        color: "#ffffff",
+        borderColor: "var(--accent)",
+      };
+    }
+    if (isAvailable) {
+      return {
+        backgroundColor: "var(--bg-surface)",
+        color: "var(--ink-primary)",
+        borderColor: "var(--border-subtle)",
+        borderBottomColor: TIER_ACCENT[seat.tier] || "var(--border-subtle)",
+        borderBottomWidth: "3px",
+      };
+    }
+    if (seat.status === "held" || seat.status === "pending_payment") {
+      return {
+        backgroundColor: "var(--amber-soft)",
+        color: "var(--amber)",
+        borderColor: "var(--amber)",
+      };
+    }
+    return {
+      backgroundColor: "var(--bg-subtle)",
+      color: "var(--ink-muted)",
+      borderColor: "var(--border-subtle)",
+    };
+  };
 
   return (
     <button
-      onClick={() => canClick && onClick(seat)}
-      disabled={disabled || !canClick}
+      type="button"
+      onClick={() => canInteract && onClick(seat)}
+      onMouseEnter={() => onHover?.(seat)}
+      onMouseLeave={() => onHover?.(null)}
+      disabled={!canInteract}
+      aria-label={`Seat ${seat.seat_code}, ${seat.tier}, ${seat.status.replace("_", " ")}`}
+      aria-pressed={isSelected}
+      style={getStyle()}
       className={`
-        seat-button w-10 h-10 md:w-12 md:h-12 rounded-lg border-2 
-        flex items-center justify-center text-xs font-medium
-        transition-all duration-200
-        ${getStatusStyles()}
-        ${disabled ? 'opacity-50 cursor-wait' : ''}
+        seat-chip w-8 h-8 sm:w-9 sm:h-9 rounded-lg border flex flex-col items-center justify-center
+        font-mono-tech text-[10px] sm:text-[11px] font-semibold select-none focus:outline-none focus:ring-2 focus:ring-[#E63B20]
+        ${canInteract ? "cursor-pointer" : "cursor-not-allowed opacity-65"}
+        ${isUserHold && !isSelected ? "seat-held-pulse" : ""}
+        ${isDimmed ? "opacity-20" : ""}
+        ${isFlashing ? "seat-flash" : ""}
       `}
-      title={`Seat ${seat.seat_number} - ${seat.status}`}
+      title={`${seat.seat_code} · ${seat.tier} · ${seat.status.replace("_", " ")}${
+        seat.held_by ? ` (${seat.held_by_me ? "your hold" : seat.held_by})` : ""
+      }`}
     >
-      {getStatusIcon() || seat.seat_number}
+      {seat.status === "booked" ? (
+        <Lock className="w-3 h-3" />
+      ) : (seat.status === "held" || seat.status === "pending_payment") &&
+        !isSelected ? (
+        <div className="flex flex-col items-center leading-none">
+          <Clock className="w-2.5 h-2.5 mb-0.5" />
+          <span className="text-[8px]">{seat.seat_code}</span>
+        </div>
+      ) : (
+        <span>{seat.seat_code}</span>
+      )}
     </button>
   );
 }

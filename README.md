@@ -1,262 +1,185 @@
-# Concurrent Seat Booking System
+# TicketBlitz v3 — Distributed-Ready Concurrent Seat Reservation Engine
 
-A production-grade seat booking API built to handle high-concurrency scenarios without race conditions. Implements row-level locking, idempotent payments, and automatic recovery mechanisms.
+[![CI/CD](https://img.shields.io/badge/CI%2FCD-GitHub%20Actions-2088FF?logo=githubactions&logoColor=white)](.github/workflows/ci.yml)
+[![Node.js](https://img.shields.io/badge/Node.js-22-339933?logo=node.js&logoColor=white)](backend/package.json)
+[![PostgreSQL](https://img.shields.io/badge/PostgreSQL-16-4169E1?logo=postgresql&logoColor=white)](backend/src/sql/migrations)
+[![React](https://img.shields.io/badge/React-19-61DAFB?logo=react&logoColor=black)](frontend/package.json)
+[![Docker](https://img.shields.io/badge/Docker-Compose-2496ED?logo=docker&logoColor=white)](docker-compose.yml)
+[![OpenAPI](https://img.shields.io/badge/OpenAPI-3.1%20%2F%20Swagger-85EA2D?logo=swagger&logoColor=black)](backend/src/openapi.js)
 
-## 🎯 The Problem
+A production-grade full-stack event ticketing system engineered for burst concurrency with **zero double-bookings**, **deadlock-free multi-seat row locking**, **advisory-locked idempotent payments**, **multi-instance PostgreSQL `LISTEN/NOTIFY` SSE**, **JWT RBAC**, **HMAC-signed QR gate verification**, **versioned migrations**, **Docker Compose**, and **GitHub Actions CI/CD**.
 
-When multiple users attempt to book the same seat simultaneously, naive implementations create duplicate bookings. This system solves that challenge using database transactions and row-level locking.
+---
 
-**Proof of the problem:**
+## System Architecture
 
-- Initial naive implementation: 20 concurrent requests → 4 bookings for same seat ❌
-- After implementing locking: 20 concurrent requests → 1 booking ✅
+```mermaid
+flowchart LR
+  subgraph Client["Browser (React 19 + Vite + Recharts)"]
+    UI["Seat Map, Checkout Lab,\nQR Passes, Verify Scanner,\nConcurrency Lab & Admin"]
+  end
 
-## 🔧 Technical Highlights
+  subgraph Edge["Nginx Reverse Proxy (Alpine)"]
+    NGX["SPA Static Assets\n+ /api/ SSE Proxy\n(proxy_buffering off)"]
+  end
 
-### 1. Zero Race Conditions
+  subgraph API["TicketBlitz v3 API (Node 22 + Express 5)"]
+    AUTH["JWT Auth & RBAC\n(scrypt + timingSafeEqual)"]
+    CORE["Holds / Bookings / Payments\nPromos / Waitlist / QR Verify"]
+    LAB["Concurrency Lab\nRace + Deadlock Overlap Tests"]
+    BG["SKIP LOCKED Workers\n(Hold Expiry & Crash Recovery)"]
+    SSE["SSE Hub\n(PG LISTEN/NOTIFY)"]
+  end
 
-- **Pattern:** `SELECT ... FOR UPDATE` with transactions
-- **Result:** Tested with 20 concurrent users - exactly 1 successful booking
-- **How it works:** Row-level locks prevent other transactions from reading the same seat until the first transaction commits
+  subgraph DB["PostgreSQL 16"]
+    TX["Row Locks (ORDER BY id ASC)\nAdvisory Locks (Idempotency)\nUNIQUE(seat_id) on seat_holds"]
+    LEDGER["Payments Ledger +\nImmutable audit_events"]
+    PUBSUB["LISTEN / NOTIFY\nticketblitz_seat_updates"]
+  end
 
-### 2. Idempotent Payment Processing
-
-- **Problem:** Network failures cause payment retries
-- **Solution:** Unique idempotency keys ensure same request = same result
-- **Benefit:** Users can safely retry failed payments without being charged twice
-
-### 3. Automatic Hold Expiry
-
-- **Feature:** Seats held for 10 minutes, then auto-released
-- **Implementation:** Background job using `SKIP LOCKED` pattern
-- **Benefit:** Prevents users from blocking seats indefinitely
-
-### 4. Crash Recovery
-
-- **Scenario:** Server crashes during payment processing
-- **Solution:** Recovery job finds stuck payments (>5 min) and fails them
-- **Result:** No orphaned bookings or permanently locked seats
-
-## 📊 Architecture
-
-```
-┌─────────────┐
-│   Client    │
-└──────┬──────┘
-       │
-       ▼
-┌─────────────────────────────────────┐
-│         Express API                 │
-│  ┌──────────┐  ┌──────────────┐     │
-│  │  Holds   │→ │   Bookings   │     │
-│  │ (10 min) │  │  +Payments   │     │
-│  └──────────┘  └──────────────┘     │
-└─────────┬───────────────────────────┘
-          │
-          ▼
-    ┌──────────┐         ┌─────────────────┐
-    │PostgreSQL│◄────────┤ Background Jobs │
-    │ +Locking │         │  - Cleanup      │
-    │ +ACID    │         │  - Recovery     │
-    └──────────┘         └─────────────────┘
+  UI -->|HTTPS / REST + EventSource| NGX
+  NGX -->|HTTP/1.1| API
+  AUTH --> CORE
+  CORE --> TX
+  CORE --> LEDGER
+  CORE --> PUBSUB
+  LAB --> TX
+  BG --> TX
+  PUBSUB -->|Real-time fan-out| SSE
+  SSE -->|seat_update push| UI
 ```
 
-## 🗄️ Database Schema
+---
 
-**State Machine:**
+## Key Engineering Highlights
 
+### 1. Deadlock-Free Multi-Seat Row Locking (`ORDER BY id ASC FOR UPDATE`)
+- Requested seat IDs (`1..6` per hold) are deduplicated and sorted ascending before acquiring PostgreSQL row locks.
+- **Global lock order invariant:**
+  - `holds (ASC) -> seats (ASC)`
+  - `pg_advisory_xact_lock('idem:<key>') -> bookings -> seats (ASC) -> promo_codes`
+- Verified live via the **Deadlock Overlap Test** (`POST /events/:id/simulate-deadlock`): competing `[A, B]` and `[B, A]` transactions execute concurrently with **0 PostgreSQL `40P01` deadlocks**.
+
+### 2. Zero Ghost-`409` Lazy Hold Expiration
+- Previously, seats could appear unowned after expiry while waiting for the 30s background worker.
+- `POST /holds` now synchronously reclaims expired active holds touching the requested seats using `FOR UPDATE OF h SKIP LOCKED` *inside the same transaction* before locking target seats, eliminating false conflicts.
+
+### 3. Race-Safe Advisory-Locked Idempotent Payments
+```mermaid
+sequenceDiagram
+  participant C as Client (Retry Storm)
+  participant A as Express API
+  participant P as PostgreSQL
+
+  par Identical Parallel POST /payments (Same Idempotency-Key)
+    C->>A: Request #1 (Idempotency-Key: K1)
+    C->>A: Request #2 (Idempotency-Key: K1)
+  end
+  A->>P: pg_advisory_xact_lock(hashtext('idem:K1'))
+  Note over P: Request #1 commits payment + HMAC QR token
+  P-->>A: #1 returns 200 { replayed: false }
+  Note over P: Request #2 acquires lock, reads committed row & verifies SHA-256 hash
+  P-->>A: #2 returns 200 { replayed: true } (zero duplicate charge / zero 500s)
 ```
-available → held (10 min) → booked
-    ↑           │
-    └───────────┘ (timeout)
-```
+- Reusing the same `Idempotency-Key` with a modified payload returns **`422 Unprocessable Entity`**.
+- Interactive **Idempotency Playground** inside checkout lets recruiters simulate `402` declines, mint retry keys, and click **"Send Duplicate `POST /payments`"** to inspect `replayed: false` vs `replayed: true`.
 
-**Tables:**
+### 4. Multi-Instance Real-Time SSE (`PostgreSQL LISTEN / NOTIFY`)
+- Zero Redis required locally — `NOTIFY ticketblitz_seat_updates` keeps SSE streams synchronized across horizontally scaled API replicas, with automatic exponential backoff reconnect and in-memory fallback for offline unit tests.
+- Frontend patches seat state **in place** from SSE payloads (no thundering-herd full refetches), flashing updated seats live across browser tabs.
 
-- `events` - Concert/movie events
-- `seats` - Individual seats with status (available/held/booked)
-- `seat_holds` - Temporary reservations with expiry
-- `bookings` - Confirmed bookings
-- `payments` - Payment records with idempotency keys
+### 5. Auth, RBAC, HMAC-Signed QR Passes & Immutable Audit Ledger
+- **Auth (`crypto.scrypt` + JWT):** Full register/login plus gated one-click **Demo Buyer** and **Demo Organizer (Admin)** sessions (`DEMO_MODE=true`).
+- **HMAC-SHA256 QR Verification:** Tickets encode `/verify/<bookingCode>.<nonce>.<hmac20>` using `crypto.timingSafeEqual`; organizer gate check-in blocks double-entry scans with `409 Conflict` and blocks refunds after check-in.
+- **Versioned SQL Migrations (`schema_migrations`):** Non-destructive, idempotent numbered migrations (`001_initial_schema.sql`, `002_v3_auth_ledger_audit.sql`).
+- **Observability:** Correlation `X-Request-Id`, `/health/live`, `/health/ready`, JSON `/metrics`, **Prometheus `/metrics/prometheus`**, and **OpenAPI 3.1 / Swagger UI** at `/docs`.
 
-## 🚀 Getting Started
+---
 
-### Prerequisites
+## Quickstart — Option A: Docker Compose (Recommended)
 
-- Node.js 16+
-- PostgreSQL 14+
-
-### Installation
+One command spins up **PostgreSQL 16**, **TicketBlitz v3 API** (auto-migrates & seeds on empty DB), and **Nginx + React Frontend** (with SSE-safe reverse proxying):
 
 ```bash
-# Clone repo
-git clone https://github.com/Akashkalyan19/TicketBlitz.git
+docker compose up --build
+```
+
+- **Web App:** http://localhost:8080
+- **API & Swagger Docs:** http://localhost:3000/docs
+- **Prometheus Metrics:** http://localhost:3000/metrics/prometheus
+
+---
+
+## Quickstart — Option B: Local Development
+
+### 1. Backend
+```bash
 cd backend
-
-# Install dependencies
 npm install
-
-# Setup environment
 cp .env.example .env
-# Edit .env with your database credentials
+# Edit .env with your local PostgreSQL DATABASE_URL (default db: ticketdb)
 
-# Create database
-psql -U postgres -c "CREATE DATABASE seat_booking"
-
-# Run schema
-psql -U postgres -d seat_booking -f schema.sql
-
-# Start server
-npm start
-
-# Open another terminal to backend & Seed data (1 event, 100 seats)
-node seed.js
-
+createdb ticketdb   # or CREATE DATABASE ticketdb in psql
+npm run migrate
+npm run seed
+npm run dev
 ```
 
-### Testing Concurrency
+### 2. Frontend
+```bash
+cd frontend
+npm install
+# Optional: set VITE_API_URL=http://localhost:3000 in .env
+npm run dev
+```
+
+### Demo Accounts & Promo Codes
+| Type | Value |
+| :--- | :--- |
+| **Demo Buyer** | `buyer@ticketblitz.dev` / `TicketBlitz123!` |
+| **Demo Organizer (Admin)** | `organizer@ticketblitz.dev` / `Organizer123!` |
+| **Promo Codes** | `BLITZ20` (20% off, \$50+ min), `FIRST15` (15% off), `SAVE25` (\$25 off, \$100+ min) |
+
+---
+
+## Testing & CI/CD Pipeline
+
+Every push and PR triggers [`.github/workflows/ci.yml`](.github/workflows/ci.yml):
+1. **Backend Job (PostgreSQL 16 service container):** Runs idempotent migrations twice, seeds data, executes unit tests (`npm test`), and runs live PostgreSQL concurrency integration tests (`npm run test:integration` — 20-way race, `[A,B]`/`[B,A]` deadlock overlap, lazy expiry, 5-way parallel duplicate `POST /payments`, QR check-in double-scan guard, refunds).
+2. **Frontend Job:** ESLint, Vitest + React Testing Library (`npm test`), and Vite production build.
+3. **Docker Job:** Multi-stage image builds for backend & frontend; publishes tagged images to **GitHub Container Registry (GHCR)** on pushes to `main`.
 
 ```bash
-# Run concurrent booking test
-node test-concurrent.js
+# Backend unit tests (offline)
+cd backend && npm test
 
-# Expected output:
-# ✅ DB invariants hold under concurrency
+# Backend live PostgreSQL integration suite
+cd backend && npm run test:integration
+
+# Standalone CLI stress test (20 buyers + parallel idempotency retry)
+cd backend && npm run test:concurrent
+
+# Frontend lint, Vitest tests & production build
+cd frontend && npm run lint && npm test && npm run build
 ```
 
-## 🔍 API Endpoints
+---
 
-### Create Hold
+## Core API Overview (Full Spec at `/docs`)
 
-```http
-POST /holds
-Content-Type: application/json
+| Domain | Endpoints |
+| :--- | :--- |
+| **Auth** | `POST /auth/register`, `POST /auth/login`, `POST /auth/demo`, `GET /auth/me` |
+| **Events & SSE** | `GET /events`, `GET /events/:id`, `GET /events/:id/stream`, `GET /events/stream/all` |
+| **Concurrency Lab** | `POST /events/:id/simulate-race`, `POST /events/:id/simulate-deadlock` |
+| **Seats & Holds** | `GET /seats?event_id=X`, `POST /holds`, `GET /holds`, `DELETE /holds/:id` |
+| **Bookings & Promos** | `POST /bookings`, `GET /bookings`, `DELETE /bookings/:id`, `POST /bookings/:id/refund`, `POST /promos/validate` |
+| **Payments** | `POST /payments` (`Idempotency-Key` required; supports `success` / `fail` / `random`) |
+| **Tickets & Waitlist** | `GET /tickets/verify/:token`, `POST /tickets/:token/check-in` (admin), `POST /waitlist`, `GET /waitlist/mine`, `DELETE /waitlist/:id` |
+| **Admin (RBAC)** | `GET /admin/analytics`, `POST /admin/events`, `GET /admin/audit`, `GET/POST /admin/promos`, `POST /admin/cleanup` |
+| **Observability** | `GET /health`, `GET /health/live`, `GET /health/ready`, `GET /metrics`, `GET /metrics/prometheus`, `GET /openapi.json`, `GET /docs` |
 
-{
-  "seat_id": 1,
-  "user_email": "user@example.com"
-}
+---
 
-Response: { "hold_id": 123 }
-```
-
-### Create Booking
-
-```http
-POST /bookings
-Content-Type: application/json
-
-{
-  "hold_id": 123
-}
-
-Response: { "booking_id": 456 }
-```
-
-### Process Payment
-
-```http
-POST /payments
-Content-Type: application/json
-Idempotency-Key: unique-key-123   #dont forget to add this in headers
-
-{
-  "booking_id": 456
-}
-
-Response: { "status": "success" }
-```
-
-## 🐛 Key Bugs Fixed
-
-### Race Condition in Naive Implementation
-
-**Problem:**
-
-```javascript
-// Two requests read simultaneously
-const seat = await query("SELECT * FROM seats WHERE id = 1");
-if (seat.status === "available") {
-  await query("UPDATE seats SET status = 'booked' WHERE id = 1");
-}
-// Both see 'available' → both book!
-```
-
-**Solution:**
-
-```javascript
-await client.query("BEGIN");
-const seat = await client.query(
-  "SELECT * FROM seats WHERE id = $1 FOR UPDATE",
-  [seat_id]
-);
-// Row is locked - other requests wait
-// ... validation and updates ...
-await client.query("COMMIT");
-```
-
-## 🏗️ Architecture Decisions
-
-### Why PostgreSQL over NoSQL?
-
-ACID transactions and row-level locking are critical for preventing race conditions. NoSQL databases sacrifice consistency for availability - inappropriate for booking systems where double-booking is unacceptable.
-
-### Why Status Enum over Boolean?
-
-```sql
--- ✅ Flexible state machine
-status TEXT CHECK (status IN ('available', 'held', 'booked'))
-
--- ❌ Limited to two states
-is_booked BOOLEAN
-```
-
-Enum allows future states (e.g., 'maintenance', 'reserved') without schema changes.
-
-### Why Hold + Booking Pattern?
-
-- **Holds:** Temporary reservations, auto-expire
-- **Bookings:** Permanent after payment
-- **Benefit:** Prevents seats from being permanently locked by abandoned carts
-
-### Why SKIP LOCKED in Cleanup Job?
-
-Allows multiple cleanup workers to run concurrently without blocking each other. Each worker processes different holds in parallel.
-
-## 📈 Performance Characteristics
-
-- **Concurrent Requests:** Handles 20+ simultaneous bookings safely
-- **Lock Contention:** Minimal - only locks specific seat rows
-- **Cleanup Frequency:** Every 60 seconds
-- **Recovery Frequency:** Every 2 minutes
-- **Hold Duration:** 10 minutes
-
-## 💡 What I Learned
-
-1. **Race conditions only appear under load** - Single-threaded testing won't catch them
-2. **Transactions alone don't prevent race conditions** - Need row-level locking
-3. **Idempotency is non-negotiable for payments** - Network failures are common
-4. **Background jobs need careful error handling** - One failure shouldn't stop the entire job
-5. **State machines make bugs impossible** - Database constraints enforce valid transitions
-
-## 🔮 Future Improvements
-
-- [ ] Add structured logging (Winston/Pino)
-- [ ] Implement metrics endpoint for monitoring
-- [ ] Add rate limiting per user
-- [ ] Queue system for high-traffic events (Redis/BullMQ)
-- [ ] WebSocket notifications for real-time seat availability
-- [ ] Multi-event support with seat maps
-- [ ] React frontend with visual seat selection
-
-## 📚 Technologies Used
-
-- **Runtime:** Node.js 18
-- **Framework:** Express.js
-- **Database:** PostgreSQL 14
-- **Testing:** Custom concurrent test scripts
-- **Background Jobs:** Node.js `setInterval` (production would use BullMQ/pg-boss)
-
-## 📝 License
-
+## License
 MIT

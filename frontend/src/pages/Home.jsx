@@ -1,266 +1,539 @@
-import { useState, useEffect } from "react";
+import { useState, useEffect, useCallback, useMemo } from "react";
 import { Link } from "react-router-dom";
-import { getEvents } from "../api/ticketApi";
+import {
+  Search,
+  MapPin,
+  Calendar,
+  ArrowRight,
+  Sparkles,
+  Music,
+  Film,
+  Trophy,
+  Mic2,
+  ShieldCheck,
+  Zap,
+  Radio,
+  QrCode,
+  Users,
+} from "lucide-react";
+import { getEvents, getHealth, getMetrics, formatPrice } from "../api/ticketApi";
+import EventPoster from "../components/EventPoster";
+
+const CATEGORIES = ["All", "Concert", "Conference", "Cinema", "Sports"];
+
+const CATEGORY_ICON = {
+  Concert: Music,
+  Conference: Mic2,
+  Cinema: Film,
+  Sports: Trophy,
+};
 
 export default function Home() {
   const [events, setEvents] = useState([]);
+  const [category, setCategory] = useState("All");
+  const [search, setSearch] = useState("");
+  const [sortBy, setSortBy] = useState("date");
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
+  const [telemetry, setTelemetry] = useState(null);
 
-  useEffect(() => {
-    fetchEvents();
-  }, []);
-
-  const fetchEvents = async () => {
+  const fetchEvents = useCallback(async () => {
     try {
-      const data = await getEvents();
+      setError("");
+      const data = await getEvents({ category, q: search });
       setEvents(data);
-    } catch (err) {
-      setError("Failed to load events.");
+    } catch {
+      setError("Unable to load events right now. Please check your API connection.");
     } finally {
       setLoading(false);
     }
-  };
+  }, [category, search]);
 
-  const formatDate = (dateString) => {
-    const date = new Date(dateString);
-    return date.toLocaleDateString("en-US", {
-      weekday: "long",
-      year: "numeric",
-      month: "long",
+  useEffect(() => {
+    const timer = setTimeout(fetchEvents, search ? 200 : 0);
+    return () => clearTimeout(timer);
+  }, [fetchEvents, search]);
+
+  useEffect(() => {
+    Promise.all([getHealth(), getMetrics()])
+      .then(([health, metrics]) => setTelemetry({ health, metrics }))
+      .catch(() => setTelemetry(null));
+  }, []);
+
+  const sortedEvents = useMemo(() => {
+    const copy = [...events];
+    if (sortBy === "price") {
+      copy.sort((a, b) => (a.min_price_cents || 0) - (b.min_price_cents || 0));
+    } else if (sortBy === "availability") {
+      copy.sort((a, b) => (b.available_seats || 0) - (a.available_seats || 0));
+    } else {
+      copy.sort((a, b) => new Date(a.event_date) - new Date(b.event_date));
+    }
+    return copy;
+  }, [events, sortBy]);
+
+  const featuredEvent =
+    category === "All" && !search.trim() && sortedEvents.length > 0
+      ? sortedEvents[0]
+      : null;
+
+  const formatDateLong = (dateString) =>
+    new Date(dateString).toLocaleDateString("en-US", {
+      weekday: "short",
+      month: "short",
       day: "numeric",
       hour: "2-digit",
       minute: "2-digit",
     });
+
+  const getDateParts = (dateString) => {
+    const d = new Date(dateString);
+    return {
+      month: d.toLocaleDateString("en-US", { month: "short" }).toUpperCase(),
+      day: String(d.getDate()).padStart(2, "0"),
+    };
   };
 
-  if (loading) {
-    return (
-      <div className="flex-1 flex items-center justify-center">
-        <div className="text-center">
-          <div
-            className="spinner mx-auto mb-4"
-            style={{ width: 48, height: 48 }}
-          ></div>
-          <p className="text-slate-400">Loading events...</p>
-          <p>
-            Backend is hosted on Render and may be sleeping. Please wait a min .
-          </p>
-        </div>
-      </div>
-    );
-  }
-
-  if (error) {
-    return (
-      <div className="flex-1 flex items-center justify-center p-6">
-        <div className="glass-card p-8 max-w-md text-center">
-          <div className="w-16 h-16 mx-auto mb-4 rounded-full bg-red-500/20 flex items-center justify-center">
-            <svg
-              className="w-8 h-8 text-red-400"
-              fill="none"
-              stroke="currentColor"
-              viewBox="0 0 24 24"
-            >
-              <path
-                strokeLinecap="round"
-                strokeLinejoin="round"
-                strokeWidth={2}
-                d="M12 9v2m0 4h.01m-6.938 4h13.856c1.54 0 2.502-1.667 1.732-3L13.732 4c-.77-1.333-2.694-1.333-3.464 0L3.34 16c-.77 1.333.192 3 1.732 3z"
-              />
-            </svg>
-          </div>
-          <h2 className="text-xl font-bold mb-2">Connection Error</h2>
-          <p className="text-slate-400 mb-6">{error}</p>
-          <button
-            onClick={() => {
-              setLoading(true);
-              setError("");
-              fetchEvents();
-            }}
-            className="px-6 py-2 rounded-lg btn-gradient text-white font-medium"
-          >
-            Try Again
-          </button>
-        </div>
-      </div>
-    );
-  }
-
   return (
-    <div className="flex-1 w-full py-8 px-4 sm:px-6 lg:px-8">
-      <div className="w-full max-w-6xl mx-auto">
-        {/* Hero Section */}
-        <div className="text-center mb-12">
-          <h1 className="text-4xl md:text-5xl font-bold mb-4">
-            <span className="gradient-text">Book Your Perfect Seat</span>
-          </h1>
-          <p className="text-lg text-slate-400 max-w-2xl mx-auto">
-            Experience seamless, concurrent-safe seat booking. Our system
-            handles thousands of simultaneous requests without any race
-            conditions.
-          </p>
-        </div>
+    <main className="flex-1 w-full">
+      {/* Spotlight Hero */}
+      <section className="max-w-7xl mx-auto px-4 sm:px-6 pt-8 pb-5">
+        {featuredEvent ? (
+          <div
+            className="rounded-2xl overflow-hidden border grid lg:grid-cols-12"
+            style={{
+              backgroundColor: "var(--bg-surface)",
+              borderColor: "var(--border-subtle)",
+              boxShadow: "var(--shadow-card)",
+            }}
+          >
+            {/* Left Copy */}
+            <div className="lg:col-span-7 p-6 sm:p-10 flex flex-col justify-between gap-6">
+              <div className="space-y-4">
+                <div className="inline-flex items-center gap-2 px-3 py-1 rounded-full text-xs font-semibold bg-[#E63B20]/10 text-[#E63B20]">
+                  <Sparkles className="w-3.5 h-3.5" />
+                  Featured Event · Real-Time Seat Locking
+                </div>
 
-        {/* Events List */}
-        {events.length === 0 ? (
-          <div className="glass-card p-8 text-center">
-            <h3 className="text-xl font-bold mb-2">No Events Available</h3>
-            <p className="text-slate-400">
-              Check back later for upcoming events!
-            </p>
+                <h1 className="font-display text-3xl sm:text-4xl md:text-5xl font-bold leading-[1.05]">
+                  {featuredEvent.title}
+                </h1>
+
+                <p
+                  className="text-sm sm:text-base max-w-xl"
+                  style={{ color: "var(--ink-secondary)" }}
+                >
+                  {featuredEvent.description}
+                </p>
+
+                <div
+                  className="flex flex-wrap items-center gap-x-5 gap-y-2 text-sm pt-1"
+                  style={{ color: "var(--ink-secondary)" }}
+                >
+                  <span className="inline-flex items-center gap-1.5">
+                    <Calendar className="w-4 h-4" />
+                    {formatDateLong(featuredEvent.event_date)}
+                  </span>
+                  <span className="inline-flex items-center gap-1.5">
+                    <MapPin className="w-4 h-4" />
+                    {featuredEvent.venue}, {featuredEvent.city}
+                  </span>
+                </div>
+              </div>
+
+              <div className="flex flex-wrap items-center gap-3 pt-2">
+                <Link
+                  to={`/event/${featuredEvent.id}`}
+                  className="px-6 py-3 rounded-xl font-semibold text-sm btn-primary inline-flex items-center gap-2"
+                >
+                  Get Tickets · From {formatPrice(featuredEvent.min_price_cents)}
+                  <ArrowRight className="w-4 h-4" />
+                </Link>
+                <Link
+                  to="/engine"
+                  className="px-4 py-3 rounded-xl font-semibold text-sm btn-secondary inline-flex items-center gap-2"
+                >
+                  <Zap className="w-4 h-4" style={{ color: "var(--accent)" }} />
+                  Launch Race Lab
+                </Link>
+                <span
+                  className="text-xs font-semibold px-3 py-1.5 rounded-full"
+                  style={{
+                    backgroundColor: "var(--emerald-soft)",
+                    color: "var(--emerald)",
+                  }}
+                >
+                  {featuredEvent.available_seats} seats open
+                </span>
+              </div>
+            </div>
+
+            {/* Right Bespoke Poster */}
+            <EventPoster
+              themeKey={featuredEvent.poster_theme}
+              category={featuredEvent.category}
+              className="lg:col-span-5 min-h-[240px] lg:min-h-full p-8"
+            >
+              <div className="flex items-center justify-between">
+                <span className="px-2.5 py-1 rounded-md text-xs font-semibold bg-white/15 backdrop-blur-sm uppercase tracking-wider">
+                  {featuredEvent.category}
+                </span>
+                <span className="font-mono-tech text-xs opacity-85">
+                  {featuredEvent.city.toUpperCase()}
+                </span>
+              </div>
+
+              <div className="my-auto py-6">
+                <div className="font-mono-tech text-xs uppercase tracking-widest opacity-80">
+                  Reserved Seating · Signed QR Pass
+                </div>
+                <div className="font-display text-5xl font-bold mt-1">
+                  {getDateParts(featuredEvent.event_date).month}{" "}
+                  {getDateParts(featuredEvent.event_date).day}
+                </div>
+              </div>
+
+              <div className="flex items-center justify-between text-xs border-t border-white/25 pt-3">
+                <span className="opacity-90 truncate pr-3">{featuredEvent.venue}</span>
+                <span className="font-mono-tech font-bold shrink-0">
+                  {formatPrice(featuredEvent.min_price_cents)} –{" "}
+                  {formatPrice(featuredEvent.max_price_cents)}
+                </span>
+              </div>
+            </EventPoster>
           </div>
         ) : (
-          <div className="grid gap-6">
-            {events.map((event) => (
-              <Link
-                key={event.id}
-                to={`/event/${event.id}`}
-                className="glass-card p-6 group hover:border-indigo-500/50 transition-all duration-300"
-              >
-                <div className="flex flex-col md:flex-row md:items-center justify-between gap-4">
-                  {/* Event Info */}
-                  <div className="flex-1">
-                    <h2 className="text-2xl font-bold mb-2 group-hover:text-indigo-400 transition-colors">
-                      {event.title}
-                    </h2>
-                    <div className="flex items-center gap-2 text-slate-400">
-                      <svg
-                        className="w-5 h-5"
-                        fill="none"
-                        stroke="currentColor"
-                        viewBox="0 0 24 24"
-                      >
-                        <path
-                          strokeLinecap="round"
-                          strokeLinejoin="round"
-                          strokeWidth={2}
-                          d="M8 7V3m8 4V3m-9 8h10M5 21h14a2 2 0 002-2V7a2 2 0 00-2-2H5a2 2 0 00-2 2v12a2 2 0 002 2z"
-                        />
-                      </svg>
-                      <span>{formatDate(event.event_date)}</span>
-                    </div>
-                  </div>
+          <div className="py-4">
+            <h1 className="font-display text-3xl sm:text-4xl font-bold">
+              Upcoming Live Events
+            </h1>
+            <p className="text-sm mt-1" style={{ color: "var(--ink-secondary)" }}>
+              Concerts, cinema screenings, engineering summits, and championship games.
+            </p>
+          </div>
+        )}
+      </section>
 
-                  {/* Seat Stats */}
-                  <div className="flex items-center gap-6">
-                    <div className="text-center">
-                      <div className="text-2xl font-bold text-emerald-400">
-                        {event.available_seats}
-                      </div>
-                      <div className="text-xs text-slate-500 uppercase tracking-wider">
-                        Available
-                      </div>
-                    </div>
-                    <div className="text-center">
-                      <div className="text-2xl font-bold text-amber-400">
-                        {event.held_seats}
-                      </div>
-                      <div className="text-xs text-slate-500 uppercase tracking-wider">
-                        Held
-                      </div>
-                    </div>
-                    <div className="text-center">
-                      <div className="text-2xl font-bold text-red-400">
-                        {event.booked_seats}
-                      </div>
-                      <div className="text-xs text-slate-500 uppercase tracking-wider">
-                        Booked
-                      </div>
-                    </div>
-
-                    {/* Arrow */}
-                    <div className="hidden md:block">
-                      <svg
-                        className="w-6 h-6 text-slate-400 group-hover:text-indigo-400 group-hover:translate-x-1 transition-all"
-                        fill="none"
-                        stroke="currentColor"
-                        viewBox="0 0 24 24"
-                      >
-                        <path
-                          strokeLinecap="round"
-                          strokeLinejoin="round"
-                          strokeWidth={2}
-                          d="M9 5l7 7-7 7"
-                        />
-                      </svg>
-                    </div>
+      {/* Architecture Credibility Strip */}
+      <section className="max-w-7xl mx-auto px-4 sm:px-6 pb-6">
+        <div
+          className="rounded-xl border px-4 py-3 grid grid-cols-2 lg:grid-cols-4 gap-3 text-xs"
+          style={{
+            backgroundColor: "var(--bg-surface)",
+            borderColor: "var(--border-subtle)",
+          }}
+        >
+          {[
+            {
+              icon: ShieldCheck,
+              label: "Deadlock-Free Row Locks",
+              sub: "ORDER BY id ASC FOR UPDATE",
+              color: "var(--emerald)",
+            },
+            {
+              icon: Radio,
+              label: telemetry?.health?.status === "ok"
+                ? `Live · ${telemetry.health.db_latency_ms}ms DB RTT`
+                : "PG LISTEN/NOTIFY SSE",
+              sub: telemetry?.health?.pg_notify_active
+                ? "Multi-instance pub/sub active"
+                : "Real-time seat map sync",
+              color: "var(--cobalt)",
+            },
+            {
+              icon: Zap,
+              label: "Advisory-Lock Idempotency",
+              sub: "Zero duplicate charges on retry",
+              color: "var(--amber)",
+            },
+            {
+              icon: QrCode,
+              label: "HMAC-Signed QR Passes",
+              sub: "Gate check-in blocks double entry",
+              color: "var(--accent)",
+            },
+          ].map((item) => {
+            const Icon = item.icon;
+            return (
+              <div key={item.label} className="flex items-center gap-2.5 min-w-0">
+                <div
+                  className="w-8 h-8 rounded-lg flex items-center justify-center shrink-0"
+                  style={{ backgroundColor: "var(--bg-subtle)" }}
+                >
+                  <Icon className="w-4 h-4" style={{ color: item.color }} />
+                </div>
+                <div className="min-w-0">
+                  <div className="font-semibold truncate">{item.label}</div>
+                  <div
+                    className="font-mono-tech text-[10px] truncate"
+                    style={{ color: "var(--ink-muted)" }}
+                  >
+                    {item.sub}
                   </div>
                 </div>
-              </Link>
+              </div>
+            );
+          })}
+        </div>
+      </section>
+
+      {/* Discovery Controls + Grid */}
+      <section className="max-w-7xl mx-auto px-4 sm:px-6 pb-16 pt-1">
+        <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4 mb-7">
+          {/* Category Tabs */}
+          <div className="flex flex-wrap items-center gap-2">
+            {CATEGORIES.map((cat) => {
+              const active = category === cat;
+              return (
+                <button
+                  key={cat}
+                  type="button"
+                  onClick={() => setCategory(cat)}
+                  className="px-4 py-2 rounded-full text-xs sm:text-sm font-semibold border transition-all cursor-pointer"
+                  style={{
+                    backgroundColor: active ? "var(--ink-primary)" : "var(--bg-surface)",
+                    color: active ? "var(--bg-canvas)" : "var(--ink-secondary)",
+                    borderColor: active ? "var(--ink-primary)" : "var(--border-subtle)",
+                  }}
+                >
+                  {cat === "All" ? "All Events" : cat}
+                </button>
+              );
+            })}
+          </div>
+
+          {/* Search & Sort */}
+          <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2.5">
+            <div className="relative sm:w-64">
+              <Search
+                className="w-4 h-4 absolute left-3.5 top-1/2 -translate-y-1/2"
+                style={{ color: "var(--ink-muted)" }}
+              />
+              <input
+                type="text"
+                value={search}
+                onChange={(e) => setSearch(e.target.value)}
+                placeholder="Search artist, venue, city..."
+                className="w-full pl-10 pr-3.5 py-2 rounded-xl border text-sm focus:outline-none focus:ring-2 focus:ring-[#E63B20]"
+                style={{
+                  backgroundColor: "var(--bg-surface)",
+                  borderColor: "var(--border-subtle)",
+                  color: "var(--ink-primary)",
+                }}
+              />
+            </div>
+
+            <select
+              value={sortBy}
+              onChange={(e) => setSortBy(e.target.value)}
+              className="px-3.5 py-2 rounded-xl border text-sm font-medium focus:outline-none cursor-pointer"
+              style={{
+                backgroundColor: "var(--bg-surface)",
+                borderColor: "var(--border-subtle)",
+                color: "var(--ink-primary)",
+              }}
+              aria-label="Sort events"
+            >
+              <option value="date">Soonest Date</option>
+              <option value="price">Lowest Price</option>
+              <option value="availability">Most Seats Open</option>
+            </select>
+          </div>
+        </div>
+
+        {/* Loading Skeleton */}
+        {loading && (
+          <div className="grid sm:grid-cols-2 lg:grid-cols-3 gap-6">
+            {[1, 2, 3].map((n) => (
+              <div
+                key={n}
+                className="surface-card rounded-2xl overflow-hidden h-80 animate-pulse"
+              >
+                <div className="h-36" style={{ backgroundColor: "var(--bg-subtle)" }} />
+                <div className="p-5 space-y-3">
+                  <div className="h-4 w-1/3 rounded" style={{ backgroundColor: "var(--bg-subtle)" }} />
+                  <div className="h-6 w-4/5 rounded" style={{ backgroundColor: "var(--bg-subtle)" }} />
+                  <div className="h-4 w-2/3 rounded" style={{ backgroundColor: "var(--bg-subtle)" }} />
+                </div>
+              </div>
             ))}
           </div>
         )}
 
-        {/* Features Section */}
-        <div className="mt-16 grid md:grid-cols-3 gap-6">
-          <div className="glass-card p-6 text-center">
-            <div className="w-12 h-12 mx-auto mb-4 rounded-xl bg-indigo-500/20 flex items-center justify-center">
-              <svg
-                className="w-6 h-6 text-indigo-400"
-                fill="none"
-                stroke="currentColor"
-                viewBox="0 0 24 24"
-              >
-                <path
-                  strokeLinecap="round"
-                  strokeLinejoin="round"
-                  strokeWidth={2}
-                  d="M13 10V3L4 14h7v7l9-11h-7z"
-                />
-              </svg>
-            </div>
-            <h3 className="font-bold mb-2">Lightning Fast</h3>
-            <p className="text-sm text-slate-400">
-              Handles concurrent requests with zero race conditions
+        {/* Error */}
+        {!loading && error && (
+          <div className="surface-card rounded-2xl p-10 text-center max-w-md mx-auto">
+            <h2 className="font-display text-xl font-bold mb-2">
+              Unable to load events
+            </h2>
+            <p className="text-sm mb-5" style={{ color: "var(--ink-secondary)" }}>
+              {error}
             </p>
+            <button
+              type="button"
+              onClick={() => {
+                setLoading(true);
+                fetchEvents();
+              }}
+              className="px-5 py-2.5 rounded-xl text-sm font-semibold btn-primary cursor-pointer"
+            >
+              Try Again
+            </button>
           </div>
+        )}
 
-          <div className="glass-card p-6 text-center">
-            <div className="w-12 h-12 mx-auto mb-4 rounded-xl bg-purple-500/20 flex items-center justify-center">
-              <svg
-                className="w-6 h-6 text-purple-400"
-                fill="none"
-                stroke="currentColor"
-                viewBox="0 0 24 24"
-              >
-                <path
-                  strokeLinecap="round"
-                  strokeLinejoin="round"
-                  strokeWidth={2}
-                  d="M9 12l2 2 4-4m5.618-4.016A11.955 11.955 0 0112 2.944a11.955 11.955 0 01-8.618 3.04A12.02 12.02 0 003 9c0 5.591 3.824 10.29 9 11.622 5.176-1.332 9-6.03 9-11.622 0-1.042-.133-2.052-.382-3.016z"
-                />
-              </svg>
-            </div>
-            <h3 className="font-bold mb-2">Secure Payments</h3>
-            <p className="text-sm text-slate-400">
-              Idempotent payment processing prevents double charges
+        {/* Empty */}
+        {!loading && !error && sortedEvents.length === 0 && (
+          <div className="surface-card rounded-2xl p-12 text-center">
+            <h3 className="font-display text-xl font-bold mb-1">
+              No events match your search
+            </h3>
+            <p className="text-sm" style={{ color: "var(--ink-secondary)" }}>
+              Try another keyword or reset your category filter.
             </p>
           </div>
+        )}
 
-          <div className="glass-card p-6 text-center">
-            <div className="w-12 h-12 mx-auto mb-4 rounded-xl bg-emerald-500/20 flex items-center justify-center">
-              <svg
-                className="w-6 h-6 text-emerald-400"
-                fill="none"
-                stroke="currentColor"
-                viewBox="0 0 24 24"
-              >
-                <path
-                  strokeLinecap="round"
-                  strokeLinejoin="round"
-                  strokeWidth={2}
-                  d="M12 8v4l3 3m6-3a9 9 0 11-18 0 9 9 0 0118 0z"
-                />
-              </svg>
-            </div>
-            <h3 className="font-bold mb-2">Auto-Release</h3>
-            <p className="text-sm text-slate-400">
-              Held seats automatically release after 10 minutes
-            </p>
+        {/* Event Cards Grid */}
+        {!loading && !error && sortedEvents.length > 0 && (
+          <div className="grid sm:grid-cols-2 lg:grid-cols-3 gap-6">
+            {sortedEvents.map((ev) => {
+              const CatIcon = CATEGORY_ICON[ev.category] || Music;
+              const date = getDateParts(ev.event_date);
+              const total = ev.total_seats || 100;
+              const avail = ev.available_seats || 0;
+              const takenPct = Math.min(100, Math.round(((total - avail) / total) * 100));
+              const lowInventory = avail > 0 && takenPct >= 40;
+
+              return (
+                <Link
+                  key={ev.id}
+                  to={`/event/${ev.id}`}
+                  className="surface-card surface-card-interactive rounded-2xl overflow-hidden flex flex-col justify-between group"
+                >
+                  <div>
+                    <EventPoster
+                      themeKey={ev.poster_theme}
+                      category={ev.category}
+                      className="h-36 p-4"
+                    >
+                      <div className="flex items-start justify-between">
+                        <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-xs font-semibold bg-black/30 backdrop-blur-sm">
+                          <CatIcon className="w-3.5 h-3.5" />
+                          {ev.category}
+                        </span>
+
+                        <div className="bg-white text-[#111111] rounded-lg px-2.5 py-1 text-center shadow-sm">
+                          <div className="font-mono-tech text-[10px] font-bold text-[#E63B20] leading-none">
+                            {date.month}
+                          </div>
+                          <div className="font-display text-lg font-bold leading-tight">
+                            {date.day}
+                          </div>
+                        </div>
+                      </div>
+
+                      <div className="flex items-center justify-between text-[11px] font-mono-tech opacity-90">
+                        <span>{ev.city.toUpperCase()}</span>
+                        <span>{takenPct}% CLAIMED</span>
+                      </div>
+                    </EventPoster>
+
+                    <div className="p-5 space-y-3">
+                      <h2 className="font-display text-lg font-bold leading-snug group-hover:text-[#E63B20] transition-colors">
+                        {ev.title}
+                      </h2>
+
+                      <div className="space-y-1 text-xs" style={{ color: "var(--ink-secondary)" }}>
+                        <div className="flex items-center gap-1.5">
+                          <Calendar className="w-3.5 h-3.5 shrink-0" />
+                          <span>{formatDateLong(ev.event_date)}</span>
+                        </div>
+                        <div className="flex items-center gap-1.5">
+                          <MapPin className="w-3.5 h-3.5 shrink-0" />
+                          <span className="truncate">
+                            {ev.venue} · {ev.city}
+                          </span>
+                        </div>
+                      </div>
+
+                      {/* Occupancy Progress Bar */}
+                      <div className="space-y-1 pt-0.5">
+                        <div
+                          className="h-1.5 rounded-full overflow-hidden"
+                          style={{ backgroundColor: "var(--bg-subtle)" }}
+                        >
+                          <div
+                            className="h-full rounded-full transition-all duration-300"
+                            style={{
+                              width: `${takenPct}%`,
+                              backgroundColor:
+                                avail === 0
+                                  ? "var(--ink-muted)"
+                                  : lowInventory
+                                  ? "var(--amber)"
+                                  : "var(--emerald)",
+                            }}
+                          />
+                        </div>
+                        {ev.waitlist_count > 0 && (
+                          <div
+                            className="inline-flex items-center gap-1 text-[10px] font-medium"
+                            style={{ color: "var(--ink-muted)" }}
+                          >
+                            <Users className="w-3 h-3" />
+                            {ev.waitlist_count} waiting for releases
+                          </div>
+                        )}
+                      </div>
+                    </div>
+                  </div>
+
+                  {/* Card Footer */}
+                  <div
+                    className="px-5 py-3.5 border-t flex items-center justify-between gap-2"
+                    style={{ borderColor: "var(--border-subtle)" }}
+                  >
+                    <div>
+                      <div className="text-[11px]" style={{ color: "var(--ink-muted)" }}>
+                        From
+                      </div>
+                      <div className="font-display text-lg font-bold leading-none">
+                        {formatPrice(ev.min_price_cents)}
+                      </div>
+                    </div>
+
+                    <div className="flex items-center gap-2.5">
+                      <span
+                        className="text-[11px] font-semibold px-2.5 py-1 rounded-full"
+                        style={{
+                          backgroundColor:
+                            avail === 0
+                              ? "var(--bg-subtle)"
+                              : lowInventory
+                              ? "var(--amber-soft)"
+                              : "var(--emerald-soft)",
+                          color:
+                            avail === 0
+                              ? "var(--ink-muted)"
+                              : lowInventory
+                              ? "var(--amber)"
+                              : "var(--emerald)",
+                        }}
+                      >
+                        {avail === 0 ? "Sold Out" : `${avail} left`}
+                      </span>
+                      <span className="text-xs font-semibold inline-flex items-center gap-1 group-hover:translate-x-0.5 transition-transform">
+                        Seats <ArrowRight className="w-3.5 h-3.5" />
+                      </span>
+                    </div>
+                  </div>
+                </Link>
+              );
+            })}
           </div>
-        </div>
-      </div>
-    </div>
+        )}
+      </section>
+    </main>
   );
 }
